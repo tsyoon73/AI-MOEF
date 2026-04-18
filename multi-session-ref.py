@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,17 +39,35 @@ MEMORY_MAX_TURNS = 50
 
 
 def _setup_logging() -> None:
-    _LOG_DIR.mkdir(parents=True, exist_ok=True)
-    log_file = _LOG_DIR / f"chatbot_{datetime.now().strftime('%Y%m%d')}.log"
+    # Streamlit Cloud/컨테이너 환경에서는 소스 트리가 읽기 전용일 수 있어
+    # repo 하위에 로그 폴더 생성이 실패한다. 실패 시 임시 디렉터리로 폴백한다.
+    log_dir = Path(str(st.secrets.get("LOG_DIR", ""))).expanduser() if hasattr(st, "secrets") else Path()
+    if not str(log_dir).strip():
+        log_dir = Path(__import__("os").getenv("LOG_DIR", "")).expanduser()
+    if not str(log_dir).strip():
+        log_dir = _LOG_DIR
+
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except (PermissionError, OSError):
+        log_dir = Path(tempfile.gettempdir()) / "ai-education" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+
+    log_file = log_dir / f"chatbot_{datetime.now().strftime('%Y%m%d')}.log"
     for noisy in ("httpx", "httpcore", "urllib3", "openai", "langchain", "langchain_openai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     root = logging.getLogger()
     root.setLevel(logging.WARNING)
-    fh = logging.FileHandler(log_file, encoding="utf-8")
-    fh.setLevel(logging.WARNING)
-    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    if not any(isinstance(h, logging.FileHandler) for h in root.handlers):
-        root.addHandler(fh)
+    try:
+        fh = logging.FileHandler(log_file, encoding="utf-8")
+        fh.setLevel(logging.WARNING)
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        if not any(isinstance(h, logging.FileHandler) for h in root.handlers):
+            root.addHandler(fh)
+    except (PermissionError, OSError):
+        # 파일 로그가 막혀 있어도 앱은 계속 실행되도록 한다.
+        if not root.handlers:
+            logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
 def remove_separators(text: str) -> str:
